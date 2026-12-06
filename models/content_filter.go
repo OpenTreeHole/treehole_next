@@ -60,9 +60,12 @@ func VisibleHoleIDs(db *gorm.DB, userID int) *gorm.DB {
 
 // CollectionIDs returns a user's saved hole IDs using the same visibility
 // policy for list requests and for responses after a collection is edited.
-func CollectionIDs(tx *gorm.DB, userID int) *gorm.DB {
-	enabled := tx.Model(&UserContentFilter{}).Select("1").Where("user_id = ?", userID)
-	return tx.Where("(NOT EXISTS (?) OR hole_id IN (?))", enabled, VisibleHoleIDs(tx, userID))
+func CollectionIDs(c *fiber.Ctx, tx *gorm.DB, userID int) (*gorm.DB, error) {
+	visible, err := MakeActiveHoleQuerySet(c, tx.Session(&gorm.Session{NewDB: true}))
+	if err != nil {
+		return nil, err
+	}
+	return tx.Where("hole_id IN (?)", visible.Select("hole.id")), nil
 }
 
 // FilterUserID returns zero for accounts using the ordinary visibility policy.
@@ -127,9 +130,19 @@ func RequireVisibleHoles(tx *gorm.DB, uid int, ids []int) error {
 }
 
 func RequireCollectionTargets(c *fiber.Ctx, tx *gorm.DB, ids []int) error {
-	uid, err := FilterUserID(c)
+	if len(ids) == 0 {
+		return nil
+	}
+	query, err := MakeActiveHoleQuerySet(c, tx.Session(&gorm.Session{NewDB: true}))
 	if err != nil {
 		return err
 	}
-	return RequireVisibleHoles(tx, uid, ids)
+	var count int64
+	if err := query.Where("hole.id IN ?", ids).Count(&count).Error; err != nil {
+		return err
+	}
+	if count != int64(len(ids)) {
+		return common.NotFound()
+	}
+	return nil
 }

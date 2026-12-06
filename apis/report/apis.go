@@ -111,15 +111,13 @@ func AddReport(c *fiber.Ctx) error {
 		return common.Forbidden(user.BanReportMessage())
 	}
 
-	uid, err := FilterUserID(c)
+	querySet, err := MakeFloorQuerySet(c)
 	if err != nil {
 		return err
 	}
-	if uid != 0 {
-		var floor Floor
-		if err = VisibleFloorIDs(DB, uid).Take(&floor, body.FloorID).Error; err != nil {
-			return err
-		}
+	var floor Floor
+	if err = querySet.Take(&floor, body.FloorID).Error; err != nil {
+		return err
 	}
 	// add report
 	report := Report{

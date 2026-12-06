@@ -3,6 +3,7 @@ package models
 import (
 	"time"
 
+	"github.com/gofiber/fiber/v2"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"gorm.io/plugin/dbresolver"
@@ -20,9 +21,13 @@ func (UserSubscription) TableName() string {
 	return "user_subscription"
 }
 
-func UserGetSubscriptionData(tx *gorm.DB, userID int) ([]int, error) {
+func UserGetSubscriptionData(c *fiber.Ctx, tx *gorm.DB, userID int) ([]int, error) {
 	data := make([]int, 0, 10)
-	err := CollectionIDs(tx, userID).Clauses(dbresolver.Write).Model(&UserSubscription{}).Where("user_id = ?", userID).Order("created_at").Pluck("hole_id", &data).Error
+	query, err := CollectionIDs(c, tx, userID)
+	if err != nil {
+		return nil, err
+	}
+	err = query.Clauses(dbresolver.Write).Model(&UserSubscription{}).Where("user_id = ?", userID).Order("created_at").Pluck("hole_id", &data).Error
 	return data, err
 }
 
@@ -68,7 +73,7 @@ func RemoveUserSubscription(tx *gorm.DB, userID int, holeID int) error {
 		}
 
 		// 更新订阅计数
-		return tx.Model(&Hole{}).Where("id = ?", holeID).
+		return tx.Unscoped().Model(&Hole{}).Where("id = ?", holeID).
 			UpdateColumn("subscription_count", gorm.Expr("subscription_count - ?", 1)).Error
 	}
 

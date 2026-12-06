@@ -37,6 +37,10 @@ func (report *Report) GetID() int {
 type Reports []*Report
 
 func (report *Report) Preprocess(c *fiber.Ctx) (err error) {
+	if report.Floor == nil {
+		report.HoleID = 0
+		return nil
+	}
 	err = report.Floor.SetDefaults(c)
 	if err != nil {
 		return err
@@ -59,14 +63,17 @@ func (reports Reports) Preprocess(c *fiber.Ctx) error {
 }
 
 func LoadReportFloor(c *fiber.Ctx, tx *gorm.DB) (*gorm.DB, error) {
-	uid, err := FilterUserID(c)
+	holes, err := MakeHoleQuerySet(c, tx.Session(&gorm.Session{NewDB: true}))
 	if err != nil {
 		return nil, err
 	}
-	if uid == 0 {
-		return tx.Preload("Floor.Mention").Preload("Floor"), nil
-	}
-	return tx.Where("report.floor_id IN (?)", VisibleFloorIDs(tx, uid)).Preload("Floor.Mention", "floor.id IN (?)", VisibleFloorIDs(tx, uid)).Preload("Floor"), nil
+	visibleHoles := holes.Select("hole.id")
+	visibleFloors := tx.Session(&gorm.Session{NewDB: true}).Model(&Floor{}).
+		Select("floor.id").Where("floor.hole_id IN (?)", visibleHoles)
+	return tx.Preload("Floor", func(db *gorm.DB) *gorm.DB {
+		return db.Where("floor.id IN (?)", visibleFloors).
+			Preload("Mention", "hole_id IN (?)", visibleHoles)
+	}), nil
 }
 
 func (report *Report) Create(c *fiber.Ctx, db ...*gorm.DB) error {

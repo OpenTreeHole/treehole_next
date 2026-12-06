@@ -25,11 +25,6 @@ func ListSubscriptions(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	enabled, err := ContentFilterEnabled(c)
-	if err != nil {
-		return err
-	}
-
 	var query ListModel
 	err = common.ValidateQuery(c, &query)
 	if err != nil {
@@ -37,18 +32,18 @@ func ListSubscriptions(c *fiber.Ctx) error {
 	}
 
 	if query.Plain {
-		data, err := UserGetSubscriptionData(DB, userID)
+		data, err := UserGetSubscriptionData(c, DB, userID)
 		if err != nil {
 			return err
 		}
 		return c.JSON(Map{"data": data})
 	} else {
 		holes := make(Holes, 0)
-		querySet := DB
-		if enabled {
-			querySet = FilterHoles(querySet, userID)
+		querySet, err := MakeActiveHoleQuerySet(c)
+		if err != nil {
+			return err
 		}
-		err := querySet.
+		err = querySet.
 			Joins("JOIN user_subscription ON user_subscription.hole_id = hole.id AND user_subscription.user_id = ?", userID).
 			Order("user_subscription.created_at desc").Find(&holes).Error
 		if err != nil {
@@ -95,7 +90,7 @@ func AddSubscription(c *fiber.Ctx) error {
 		}
 
 		// create response
-		data, err = UserGetSubscriptionData(tx, userID)
+		data, err = UserGetSubscriptionData(c, tx, userID)
 		return err
 	})
 	if err != nil {
@@ -134,15 +129,12 @@ func DeleteSubscription(c *fiber.Ctx) error {
 
 	err = DB.Clauses(dbresolver.Write).Transaction(func(tx *gorm.DB) error {
 		// 删除订阅并更新计数
-		if err := RequireCollectionTargets(c, tx, []int{body.HoleID}); err != nil {
-			return err
-		}
 		if err := RemoveUserSubscription(tx, userID, body.HoleID); err != nil {
 			return err
 		}
 
 		var err error
-		data, err = UserGetSubscriptionData(tx, userID)
+		data, err = UserGetSubscriptionData(c, tx, userID)
 		return err
 	})
 

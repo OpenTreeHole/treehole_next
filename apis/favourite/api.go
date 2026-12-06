@@ -23,11 +23,6 @@ func ListFavorites(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	enabled, err := ContentFilterEnabled(c)
-	if err != nil {
-		return err
-	}
-
 	var query ListFavoriteModel
 	err = common.ValidateQuery(c, &query)
 	if err != nil {
@@ -43,9 +38,9 @@ func ListFavorites(c *fiber.Ctx) error {
 		// get favorite ids
 		var data []int
 		if query.FavoriteGroupID == nil {
-			data, err = UserGetFavoriteData(DB, userID)
+			data, err = UserGetFavoriteData(c, DB, userID)
 		} else {
-			data, err = UserGetFavoriteDataByFavoriteGroup(DB, userID, *query.FavoriteGroupID)
+			data, err = UserGetFavoriteDataByFavoriteGroup(c, DB, userID, *query.FavoriteGroupID)
 		}
 		if err != nil {
 			return err
@@ -65,9 +60,9 @@ func ListFavorites(c *fiber.Ctx) error {
 
 		// get favorites
 		holes := make(Holes, 0)
-		querySet := DB
-		if enabled {
-			querySet = FilterHoles(querySet, userID)
+		querySet, err := MakeActiveHoleQuerySet(c)
+		if err != nil {
+			return err
 		}
 		if query.FavoriteGroupID == nil {
 			err = querySet.
@@ -124,7 +119,7 @@ func AddFavorite(c *fiber.Ctx) error {
 		}
 
 		// create response
-		data, err = UserGetFavoriteData(tx, userID)
+		data, err = UserGetFavoriteData(c, tx, userID)
 		return err
 	})
 	if err != nil {
@@ -174,7 +169,7 @@ func ModifyFavorite(c *fiber.Ctx) error {
 		}
 
 		// create response
-		data, err = UserGetFavoriteData(tx, userID)
+		data, err = UserGetFavoriteData(c, tx, userID)
 		if err != nil {
 			return err
 		}
@@ -217,16 +212,13 @@ func DeleteFavorite(c *fiber.Ctx) error {
 	err = DB.Clauses(dbresolver.Write).Transaction(func(tx *gorm.DB) error {
 		// delete favorite
 
-		if err := RequireCollectionTargets(c, tx, []int{body.HoleID}); err != nil {
-			return err
-		}
 		err = DeleteUserFavorite(tx, userID, body.HoleID, body.FavoriteGroupID)
 		if err != nil {
 			return err
 		}
 
 		// create response
-		data, err = UserGetFavoriteData(tx, userID)
+		data, err = UserGetFavoriteData(c, tx, userID)
 		if err != nil {
 			return err
 		}
@@ -451,7 +443,7 @@ func MoveFavorite(c *fiber.Ctx) error {
 		}
 
 		// create response
-		data, err = UserGetFavoriteData(tx, userID)
+		data, err = UserGetFavoriteData(c, tx, userID)
 		if err != nil {
 			return err
 		}
