@@ -317,7 +317,6 @@ func SearchOld(c *fiber.Ctx, keyword string, size, offset int, startTimeUnix *in
 
 	err = querySet.
 		Where("content like ?", "%"+keyword+"%").
-		Where("hole_id in (?)", DB.Table("hole").Select("id").Where("hidden = false")).
 		Order("id desc").Find(&floors).Error
 	if err != nil {
 		log.Err(err).Msgf("error finding floors by keyword '%s'", keyword)

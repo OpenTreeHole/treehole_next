@@ -418,6 +418,18 @@ func MakeHoleQuerySet(c *fiber.Ctx, tx ...*gorm.DB) (*gorm.DB, error) {
 	return db.Where("hole.hidden = ?", false), nil
 }
 
+// MakeActiveHoleQuerySet applies the request visibility policy while retaining
+// the default soft-delete behavior. It is intended for active collections such
+// as favorites, subscriptions and pinned holes; administrators may review
+// hidden holes there, but deleted collection entries stay omitted.
+func MakeActiveHoleQuerySet(c *fiber.Ctx, tx ...*gorm.DB) (*gorm.DB, error) {
+	db, err := MakeHoleQuerySet(c, tx...)
+	if err != nil {
+		return nil, err
+	}
+	return db.Where("hole.deleted_at IS NULL"), nil
+}
+
 // MakeQuerySet 构建带分页与排序的树洞查询集。若传入 tx 则基于该 DB，否则使用全局 DB。
 func (holes Holes) MakeQuerySet(offset common.CustomTime, size int, order string, c *fiber.Ctx, tx ...*gorm.DB) (*gorm.DB, error) {
 	querySet, err := MakeHoleQuerySet(c, tx...)

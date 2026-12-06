@@ -343,7 +343,14 @@ func ModifyFloor(c *fiber.Ctx) error {
 	var floor Floor
 	err = DB.Clauses(dbresolver.Write).Transaction(func(tx *gorm.DB) error {
 		// load floor, lock for update
-		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&floor, floorID).Error
+		floorQuery := tx.Clauses(clause.Locking{Strength: "UPDATE"})
+		if body.Like != nil {
+			floorQuery, err = MakeFloorQuerySet(c, floorQuery)
+			if err != nil {
+				return err
+			}
+		}
+		err = floorQuery.Take(&floor, floorID).Error
 		if err != nil {
 			return err
 		}
@@ -560,7 +567,11 @@ func ModifyFloorLike(c *fiber.Ctx) error {
 
 	var floor Floor
 	err = DB.Clauses(dbresolver.Write).Transaction(func(tx *gorm.DB) error {
-		result := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&floor, floorID)
+		querySet, err := MakeFloorQuerySet(c, tx)
+		if err != nil {
+			return err
+		}
+		result := querySet.Clauses(clause.Locking{Strength: "UPDATE"}).First(&floor, floorID)
 		if result.Error != nil {
 			return result.Error
 		}

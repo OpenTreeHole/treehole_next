@@ -1,9 +1,10 @@
 package models
 
 import (
-	"github.com/opentreehole/go-common"
 	"time"
 
+	"github.com/gofiber/fiber/v2"
+	"github.com/opentreehole/go-common"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"gorm.io/plugin/dbresolver"
@@ -125,20 +126,28 @@ func AddUserFavorite(tx *gorm.DB, userID int, holeID int, favoriteGroupID int) e
 }
 
 // UserGetFavoriteData get all favorite data of a user
-func UserGetFavoriteData(tx *gorm.DB, userID int) ([]int, error) {
+func UserGetFavoriteData(c *fiber.Ctx, tx *gorm.DB, userID int) ([]int, error) {
 	data := make([]int, 0, 10)
-	err := CollectionIDs(tx, userID).Clauses(dbresolver.Write).Model(&UserFavorite{}).Where("user_id = ?", userID).Distinct().
+	query, err := CollectionIDs(c, tx, userID)
+	if err != nil {
+		return nil, err
+	}
+	err = query.Clauses(dbresolver.Write).Model(&UserFavorite{}).Where("user_id = ?", userID).Distinct().
 		Pluck("hole_id", &data).Error
 	return data, err
 }
 
 // UserGetFavoriteDataByFavoriteGroup get favorite data in specific favorite group
-func UserGetFavoriteDataByFavoriteGroup(tx *gorm.DB, userID int, favoriteGroupID int) ([]int, error) {
+func UserGetFavoriteDataByFavoriteGroup(c *fiber.Ctx, tx *gorm.DB, userID int, favoriteGroupID int) ([]int, error) {
 	if !IsFavoriteGroupExist(tx, userID, favoriteGroupID) {
 		return nil, common.NotFound("收藏夹不存在")
 	}
 	data := make([]int, 0, 10)
-	err := CollectionIDs(tx, userID).Clauses(dbresolver.Write).Model(&UserFavorite{}).
+	query, err := CollectionIDs(c, tx, userID)
+	if err != nil {
+		return nil, err
+	}
+	err = query.Clauses(dbresolver.Write).Model(&UserFavorite{}).
 		Where("user_id = ? AND favorite_group_id = ?", userID, favoriteGroupID).Pluck("hole_id", &data).Error
 	return data, err
 }
@@ -150,10 +159,13 @@ func DeleteUserFavorite(tx *gorm.DB, userID int, holeID int, favoriteGroupID int
 	if !IsFavoriteGroupExist(tx, userID, favoriteGroupID) {
 		return common.NotFound("收藏夹不存在")
 	}
-	if !IsHolesExist(tx, []int{holeID}) {
+	var holeCount int64
+	if err := tx.Unscoped().Model(&Hole{}).Where("id = ?", holeID).Count(&holeCount).Error; err != nil {
+		return err
+	}
+	if holeCount == 0 {
 		return common.NotFound("帖子不存在")
 	}
-
 	// 检查记录是否存在
 	var count int64
 	if err := tx.Model(&UserFavorite{}).
@@ -179,7 +191,7 @@ func DeleteUserFavorite(tx *gorm.DB, userID int, holeID int, favoriteGroupID int
 		}
 
 		// 更新帖子收藏计数
-		if err := tx.Model(&Hole{}).Where("id = ?", holeID).
+		if err := tx.Unscoped().Model(&Hole{}).Where("id = ?", holeID).
 			UpdateColumn("favorite_count", gorm.Expr("favorite_count - ?", 1)).Error; err != nil {
 			return err
 		}

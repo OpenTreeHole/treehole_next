@@ -46,14 +46,11 @@ func LoadFloorMentions(c *fiber.Ctx, tx *gorm.DB, content string) (Floors, error
 	if len(holeIDs) == 0 && len(floorIDs) == 0 {
 		return Floors{}, nil
 	}
-	uid, err := FilterUserID(c)
+	holes, err := MakeHoleQuerySet(c, tx.Session(&gorm.Session{NewDB: true}))
 	if err != nil {
 		return nil, err
 	}
-	base := tx.Model(&Floor{})
-	if uid != 0 {
-		base = base.Where("floor.id IN (?)", VisibleFloorIDs(tx, uid))
-	}
+	base := tx.Model(&Floor{}).Where("floor.hole_id IN (?)", holes.Select("hole.id"))
 	queryGetHoleFloors := base.Session(&gorm.Session{}).Where("hole_id in ? and ranking = 0", holeIDs)
 	queryGetFloors := base.Session(&gorm.Session{}).Where("id in ?", floorIDs)
 	mentionFloors := Floors{}

@@ -121,22 +121,13 @@ func MakeFloorQuerySet(c *fiber.Ctx, tx ...*gorm.DB) (*gorm.DB, error) {
 	if len(tx) > 0 && tx[0] != nil {
 		db = tx[0]
 	}
-	enabled, err := ContentFilterEnabled(c)
+	holes, err := MakeHoleQuerySet(c, db.Session(&gorm.Session{NewDB: true}))
 	if err != nil {
 		return nil, err
 	}
-	if enabled {
-		user, err := GetCurrLoginUser(c)
-		if err != nil {
-			return nil, err
-		}
-		visible := VisibleHoleIDs(DB, user.ID)
-		db = db.Where("floor.hole_id IN (?)", visible).
-			Preload("Mention", "hole_id IN (?)", visible)
-	} else {
-		db = db.Preload("Mention")
-	}
-	return db, nil
+	visible := holes.Select("hole.id")
+	return db.Where("floor.hole_id IN (?)", visible).
+		Preload("Mention", "hole_id IN (?)", visible), nil
 }
 
 // MakeQuerySet creates a query set for the Floors model.

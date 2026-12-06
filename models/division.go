@@ -80,17 +80,9 @@ func (division *Division) Preprocess(c *fiber.Ctx) error {
 	if len(pinned) == 0 {
 		return nil
 	}
-	query := DB.Model(&Hole{})
-	enabled, err := ContentFilterEnabled(c)
+	query, err := MakeActiveHoleQuerySet(c)
 	if err != nil {
 		return err
-	}
-	if enabled {
-		user, err := GetCurrLoginUser(c)
-		if err != nil {
-			return err
-		}
-		query = FilterHoles(query, user.ID)
 	}
 	if err := query.Find(&division.Holes, pinned).Error; err != nil {
 		return err

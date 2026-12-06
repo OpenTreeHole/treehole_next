@@ -70,11 +70,12 @@ func TestContentFilterEndpoints(t *testing.T) {
 		require.NoError(t, DB.Create(&legacy).Error)
 		punishment := Punishment{UserID: 1, FloorID: &fid, DivisionID: h.DivisionID}
 		require.NoError(t, DB.Create(&punishment).Error)
-		status := 404
+		reportData := testAPI(t, "get", fmt.Sprintf("/api/reports/%d", report.ID), 200)
 		if h == &allowed {
-			status = 200
+			require.NotNil(t, reportData["floor"])
+		} else {
+			require.Nil(t, reportData["floor"])
 		}
-		testCommon(t, "get", fmt.Sprintf("/api/reports/%d", report.ID), status)
 		push := Notification{Title: fmt.Sprintf("delivery-%d", h.ID), Type: MessageTypeReply, RelatedFloorID: &fid, Recipients: []int{1, 2}, Data: Map{"snapshot": "old"}}
 		_, err := push.Send()
 		require.NoError(t, err)
