@@ -28,10 +28,18 @@ func GetReport(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
+	user, err := GetCurrLoginUser(c)
+	if err != nil {
+		return err
+	}
 
 	// find report
 	var report Report
-	result := LoadReportFloor(DB).First(&report, reportID)
+	querySet := LoadReportFloor(DB)
+	if !user.IsAdmin {
+		querySet = querySet.Where("report.user_id = ?", user.ID)
+	}
+	result := querySet.First(&report, reportID)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -46,6 +54,7 @@ func GetReport(c *fiber.Ctx) error {
 // @Router /reports [get]
 // @Param object query ListModel false "query"
 // @Success 200 {array} Report
+// @Failure 403 {object} common.HttpError
 // @Failure 404 {object} MessageModel
 func ListReports(c *fiber.Ctx) error {
 	// validate query
@@ -53,6 +62,14 @@ func ListReports(c *fiber.Ctx) error {
 	err := common.ValidateQuery(c, &query)
 	if err != nil {
 		return err
+	}
+
+	user, err := GetCurrLoginUser(c)
+	if err != nil {
+		return err
+	}
+	if !user.IsAdmin {
+		return common.Forbidden()
 	}
 
 	// find reports
@@ -136,6 +153,7 @@ func AddReport(c *fiber.Ctx) error {
 // @Param json body DeleteModel true "json"
 // @Success 200 {object} Report
 // @Failure 400 {object} common.HttpError
+// @Failure 403 {object} common.HttpError
 func DeleteReport(c *fiber.Ctx) error {
 	// validate query
 	reportID, err := c.ParamsInt("id")
@@ -150,10 +168,13 @@ func DeleteReport(c *fiber.Ctx) error {
 		return err
 	}
 
-	// get user id
-	userID, err := common.GetUserID(c)
+	// only admins can deal reports
+	user, err := GetCurrLoginUser(c)
 	if err != nil {
 		return err
+	}
+	if !user.IsAdmin {
+		return common.Forbidden()
 	}
 
 	// modify report
@@ -163,12 +184,12 @@ func DeleteReport(c *fiber.Ctx) error {
 		return result.Error
 	}
 	report.Dealt = true
-	report.DealtBy = userID
+	report.DealtBy = user.ID
 	report.Result = body.Result
 	DB.Omit("Floor").Save(&report)
 
-	MyLog("Report", "Delete", reportID, userID, RoleAdmin)
-	CreateAdminLog(DB, AdminLogTypeDeleteReport, userID, report)
+	MyLog("Report", "Delete", reportID, user.ID, RoleAdmin)
+	CreateAdminLog(DB, AdminLogTypeDeleteReport, user.ID, report)
 
 	// Send Notification
 	err = report.SendModify(DB)
