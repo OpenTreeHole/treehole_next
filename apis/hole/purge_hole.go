@@ -92,7 +92,7 @@ func purgeHole() (err error) {
 		}
 
 		// delete floor in search engine
-		go BulkDelete(floorIDs)
+		BulkDeleteAsync(floorIDs)
 
 		// log
 		log.Info().

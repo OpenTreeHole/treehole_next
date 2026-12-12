@@ -1,0 +1,84 @@
+{
+  "settings": {
+    "number_of_replicas": 0,
+    "index.queries.cache.enabled": false,
+    "refresh_interval": "2s",
+    "analysis": {
+      "analyzer": {
+        "uni": {
+          "type": "custom",
+          "tokenizer": "uni",
+          "filter": [
+            "lowercase"
+          ]
+        },
+        "bi": {
+          "type": "custom",
+          "tokenizer": "bi",
+          "filter": [
+            "lowercase"
+          ]
+        }
+      },
+      "tokenizer": {
+        "uni": {
+          "type": "ngram",
+          "min_gram": 1,
+          "max_gram": 1,
+          "token_chars": []
+        },
+        "bi": {
+          "type": "ngram",
+          "min_gram": 2,
+          "max_gram": 2,
+          "token_chars": []
+        }
+      }
+    },
+    "index.sort.field": [
+      "created_at",
+      "id"
+    ],
+    "index.sort.order": [
+      "desc",
+      "desc"
+    ],
+    "number_of_shards": 1
+  },
+  "mappings": {
+    "properties": {
+      "id": {
+        "type": "integer"
+      },
+      "content": {
+        "type": "text",
+        "index": true,
+        "fields": {
+          "uni": {
+            "type": "text",
+            "analyzer": "uni",
+            "norms": false
+          },
+          "bi": {
+            "type": "text",
+            "analyzer": "bi",
+            "norms": false
+          }
+        },
+        "analyzer": "ik_max_word",
+        "search_analyzer": "ik_smart",
+        "similarity": "boolean"
+      },
+      "is_main": {
+        "type": "boolean"
+      },
+      "created_at": {
+        "type": "date"
+      },
+      "updated_at": {
+        "type": "date"
+      }
+    },
+    "dynamic": "strict"
+  }
+}

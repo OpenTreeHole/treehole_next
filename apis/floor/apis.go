@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 	"treehole_next/apis/message"
+	"treehole_next/internal/searchsyntax"
 	"treehole_next/utils/sensitive"
 
 	"github.com/opentreehole/go-common"
@@ -225,6 +226,7 @@ func CreateFloor(c *fiber.Ctx) error {
 		return err
 	}
 
+	searchsyntax.FloorChanged(floor.ID)
 	return c.Status(201).JSON(&floor)
 }
 
@@ -294,6 +296,7 @@ func CreateFloorOld(c *fiber.Ctx) error {
 		return err
 	}
 
+	searchsyntax.FloorChanged(floor.ID)
 	return c.Status(201).JSON(&CreateOldResponse{
 		Data:    floor,
 		Message: "发表成功",
@@ -400,7 +403,7 @@ func ModifyFloor(c *fiber.Ctx) error {
 				return err
 			}
 
-			floor.Mention, err = LoadFloorMentions(tx, floor.Content)
+			floor.Mention, err = LoadFloorMentions(c, tx, floor.Content)
 			if err != nil {
 				return err
 			}
@@ -422,13 +425,13 @@ func ModifyFloor(c *fiber.Ctx) error {
 
 			// reindex floor
 			if !hole.Hidden && !floor.IsSensitive {
-				go FloorIndex(FloorModel{
+				FloorIndexAsync(FloorModel{
 					ID:        floor.ID,
 					UpdatedAt: time.Now(),
 					Content:   floor.Content,
 				})
 			} else {
-				go FloorDelete(floorID)
+				FloorDeleteAsync(floorID)
 				if floor.IsSensitive {
 					floor.SendSensitive(tx)
 				}
@@ -511,6 +514,9 @@ func ModifyFloor(c *fiber.Ctx) error {
 		return err
 	}
 
+	if body.Content != nil {
+		searchsyntax.FloorChanged(floor.ID)
+	}
 	// SendModify only when operator or admin modify content or fold
 	if ((body.Content != nil && *body.Content != "") ||
 		body.Fold != nil || body.FoldFrontend != nil) &&
@@ -641,7 +647,8 @@ func DeleteFloor(c *fiber.Ctx) error {
 		return err
 	}
 
-	go FloorDelete(floor.ID)
+	searchsyntax.FloorChanged(floor.ID)
+	FloorDeleteAsync(floor.ID)
 
 	// log
 	if user.ID == floor.UserID {
@@ -796,7 +803,15 @@ func RestoreFloor(c *fiber.Ctx) error {
 		return result.Error
 	}
 	var floorHistory FloorHistory
-	result = DB.First(&floorHistory, floorHistoryID)
+	historyQuery := DB
+	uid, err := FilterUserID(c)
+	if err != nil {
+		return err
+	}
+	if uid != 0 {
+		historyQuery = historyQuery.Where("floor_id = ?", floorID)
+	}
+	result = historyQuery.First(&floorHistory, floorHistoryID)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -813,9 +828,11 @@ func RestoreFloor(c *fiber.Ctx) error {
 	floor.IsSensitive = floorHistory.IsSensitive
 	floor.IsActualSensitive = floorHistory.IsActualSensitive
 	floor.SensitiveDetail = floorHistory.SensitiveDetail
-	DB.Save(&floor)
-
-	go FloorIndex(FloorModel{
+	if err = DB.Save(&floor).Error; err != nil {
+		return err
+	}
+	searchsyntax.FloorChanged(floor.ID)
+	FloorIndexAsync(FloorModel{
 		ID:        floor.ID,
 		UpdatedAt: time.Now(),
 		Content:   floor.Content,
@@ -862,17 +879,16 @@ func GetPunishmentHistory(c *fiber.Ctx) error {
 
 	// search DB for user punishment history
 	punishments := make([]string, 0, 10)
-	err = DB.Raw(
-		`SELECT f.content
-FROM floor f
-WHERE f.id IN (
-    SELECT distinct floor.id
-    FROM floor
-	JOIN floor_history ON floor.id = floor_history.floor_id
-    WHERE floor.user_id <> floor_history.user_id
-    AND floor.user_id = ?
-    AND floor.deleted = true
-)`, userID).Scan(&punishments).Error
+	uid, err := FilterUserID(c)
+	if err != nil {
+		return err
+	}
+	history := DB.Model(&Floor{}).Where("floor.user_id = ? AND floor.deleted = ?", userID, true).
+		Where("EXISTS (SELECT 1 FROM floor_history fh WHERE fh.floor_id = floor.id AND fh.user_id <> floor.user_id)")
+	if uid != 0 {
+		history = history.Where("floor.id IN (?)", VisibleFloorIDs(DB, uid))
+	}
+	err = history.Pluck("floor.content", &punishments).Error
 	if err != nil {
 		return err
 	}
@@ -953,7 +969,14 @@ func ListSensitiveFloors(c *fiber.Ctx) (err error) {
 
 	// get floors
 	var floors Floors
+	uid, err := FilterUserID(c)
+	if err != nil {
+		return err
+	}
 	querySet := DB
+	if uid != 0 {
+		querySet = querySet.Where("floor.id IN (?)", VisibleFloorIDs(DB, uid))
+	}
 	if query.All == true {
 		querySet = querySet.Where("is_sensitive = true")
 	} else {
@@ -1088,6 +1111,7 @@ func ModifyFloorSensitive(c *fiber.Ctx) (err error) {
 		return err
 	}
 
+	searchsyntax.FloorChanged(floor.ID)
 	// clear cache
 	err = DeleteCache(fmt.Sprintf("hole_%v", floor.HoleID))
 	if err != nil {
@@ -1095,13 +1119,13 @@ func ModifyFloorSensitive(c *fiber.Ctx) (err error) {
 	}
 
 	if floor.IsActualSensitive != nil && *floor.IsActualSensitive == false {
-		go FloorIndex(FloorModel{
+		FloorIndexAsync(FloorModel{
 			ID:        floor.ID,
 			UpdatedAt: floor.UpdatedAt,
 			Content:   floor.Content,
 		})
 	} else {
-		go FloorDelete(floor.ID)
+		FloorDeleteAsync(floor.ID)
 
 		MyLog("Floor", "Delete", floorID, user.ID, RoleAdmin, "reason: ", "sensitive")
 

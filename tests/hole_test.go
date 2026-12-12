@@ -21,8 +21,9 @@ func TestListHoleInADivision(t *testing.T) {
 	testAPIModel(t, "get", "/api/divisions/6/holes", 200, &holes)
 	assert.Equal(t, ids[:Config.HoleFloorSize], utils.Models2IDSlice(holes))
 
-	testAPIModel(t, "get", "/api/divisions/"+strconv.Itoa(largeInt)+"/holes", 200, &holes)        // return empty holes
-	testAPI(t, "get", "/api/divisions/"+strings.Repeat(strconv.Itoa(largeInt), 15)+"/holes", 500) // huge divisionID
+	testAPIModel(t, "get", "/api/divisions/"+strconv.Itoa(largeInt)+"/holes", 200, &holes) // return empty holes
+	// An overflowing ID fails the GET route's <int> constraint. Only POST matches the path.
+	testCommon(t, "get", "/api/divisions/"+strings.Repeat(strconv.Itoa(largeInt), 15)+"/holes", 405)
 }
 
 func TestListHolesByTag(t *testing.T) {

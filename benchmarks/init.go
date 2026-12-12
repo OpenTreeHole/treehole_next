@@ -8,6 +8,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm/logger"
 
+	"treehole_next/config"
 	. "treehole_next/models"
 	"treehole_next/utils"
 )
@@ -20,6 +21,7 @@ const (
 )
 
 func init() {
+	config.Config.OpenSensitiveCheck = false
 	DB.Logger = logger.Default.LogMode(logger.Silent)
 
 	divisions := make(Divisions, 0, DIVISION_MAX)
@@ -68,14 +70,22 @@ func init() {
 			}
 			return floorMentions
 		}
+		// Seed one main floor per hole before generating replies.
+		var hole *Hole
+		if i < len(holes) {
+			hole = holes[i]
+		} else {
+			hole = holes[rand.Intn(len(holes))]
+			hole.Reply++
+		}
 		floors = append(floors, &Floor{
 			ID:        i + 1,
 			Content:   strings.Repeat(content, rand.Intn(2)),
 			Anonyname: utils.GenerateName([]string{}),
-			HoleID:    rand.Intn(HOLE_MAX) + 1,
+			HoleID:    hole.ID,
+			Ranking:   hole.Reply,
 			Mention:   generateMention(),
 		})
-		holes[floors[i].HoleID-1].Reply += 1
 	}
 
 	var err error

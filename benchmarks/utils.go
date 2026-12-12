@@ -55,6 +55,7 @@ func benchmarkCommon(b *testing.B, method string, route string, requestType int,
 	}
 
 	req.Header.Add("Content-Type", "application/json")
+	req.Header.Set("X-Consumer-Username", "1")
 	assert.Nilf(b, err, "constructs http request")
 
 	b.StartTimer()

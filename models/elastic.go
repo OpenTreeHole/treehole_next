@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"strconv"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"treehole_next/config"
+	"treehole_next/internal/searchsyntax"
 	"treehole_next/utils"
 
 	"github.com/elastic/go-elasticsearch/v8"
@@ -31,6 +33,13 @@ var ES *elasticsearch.TypedClient
 const IndexName = "floors"
 
 func Init() {
+	// The unified index is maintained exclusively by floor-sync.
+	if searchsyntax.Unified() {
+		if searchsyntax.URL() == "" || os.Getenv("SEARCH_QUEUE_DIR") == "" {
+			log.Fatal().Msg("unified search requires ES_V2_URL and SEARCH_QUEUE_DIR")
+		}
+		return
+	}
 	if config.Config.Mode == "test" || config.Config.Mode == "bench" || config.Config.ElasticsearchUrl == "" {
 		return
 	}
@@ -379,12 +388,17 @@ func CopyToHighlightedFloors(floors Floors, result HighlightedFloors) {
 	}
 }
 
-// BulkInsert run in single goroutine only
+// Capture the legacy client before dispatch. Unified search has no legacy
+// client and must not start a background writer.
+// BulkInsertAsync schedules a bulk insert.
 // see https://www.elastic.co/guide/en/elasticsearch/reference/master/docs-bulk.html
-func BulkInsert(floors []FloorModel) {
-	if ES == nil {
-		return
+func BulkInsertAsync(floors []FloorModel) {
+	if client := ES; client != nil {
+		go bulkInsert(client, floors)
 	}
+}
+
+func bulkInsert(client *elasticsearch.TypedClient, floors []FloorModel) {
 	if len(floors) == 0 {
 		return
 	}
@@ -411,7 +425,7 @@ func BulkInsert(floors []FloorModel) {
 	}
 	log.Info().Ints("floor_ids", floorIDs).Msg("Preparing insert floors")
 
-	_, err := ES.Bulk().Index(IndexName).Raw(BulkBuffer).Do(context.Background())
+	_, err := client.Bulk().Index(IndexName).Raw(BulkBuffer).Do(context.Background())
 	if err != nil {
 		log.Printf("error indexing floors %v: %s", floorIDs, err)
 		return
@@ -419,11 +433,14 @@ func BulkInsert(floors []FloorModel) {
 	log.Info().Ints("floor_ids", floorIDs).Msg("index floors success")
 }
 
-// BulkDelete used when a hole becomes hidden and delete all of its floors
-func BulkDelete(floorIDs []int) {
-	if ES == nil {
-		return
+// BulkDeleteAsync used when a hole becomes hidden and delete all of its floors
+func BulkDeleteAsync(floorIDs []int) {
+	if client := ES; client != nil {
+		go bulkDelete(client, floorIDs)
 	}
+}
+
+func bulkDelete(client *elasticsearch.TypedClient, floorIDs []int) {
 	if len(floorIDs) == 0 {
 		return
 	}
@@ -436,7 +453,7 @@ func BulkDelete(floorIDs []int) {
 	}
 	log.Info().Ints("floor_ids", floorIDs).Msg("Preparing delete floors")
 
-	_, err := ES.Bulk().
+	_, err := client.Bulk().
 		Index(IndexName).
 		Raw(BulkBuffer).
 		Do(context.Background())
@@ -447,14 +464,17 @@ func BulkDelete(floorIDs []int) {
 	log.Info().Ints("floor_ids", floorIDs).Msg("delete floors success")
 }
 
-// FloorIndex insert or replace a document, used when a floor is created or restored
+// FloorIndexAsync insert or replace a document, used when a floor is created or restored
 // see https://www.elastic.co/guide/en/elasticsearch/reference/master/docs-index_.html
-func FloorIndex(floorModel FloorModel) {
-	if ES == nil {
-		return
+func FloorIndexAsync(floorModel FloorModel) {
+	if client := ES; client != nil {
+		go floorIndex(client, floorModel)
 	}
+}
 
-	_, err := ES.
+func floorIndex(client *elasticsearch.TypedClient, floorModel FloorModel) {
+
+	_, err := client.
 		Index(IndexName).
 		Id(strconv.Itoa(floorModel.ID)).
 		Document(&floorModel).
@@ -469,12 +489,15 @@ func FloorIndex(floorModel FloorModel) {
 	}
 }
 
-// FloorDelete used when a floor is deleted
-func FloorDelete(floorID int) {
-	if ES == nil {
-		return
+// FloorDeleteAsync used when a floor is deleted
+func FloorDeleteAsync(floorID int) {
+	if client := ES; client != nil {
+		go floorDelete(client, floorID)
 	}
-	_, err := ES.Delete(
+}
+
+func floorDelete(client *elasticsearch.TypedClient, floorID int) {
+	_, err := client.Delete(
 		IndexName,
 		strconv.Itoa(floorID)).Do(context.Background())
 

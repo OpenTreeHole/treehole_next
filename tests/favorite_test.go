@@ -13,6 +13,19 @@ import (
 	"gorm.io/gorm"
 )
 
+// Favorite mutations must not change the fixtures used by other API tests.
+func isolateFavorites(t *testing.T) {
+	t.Helper()
+	original := DB
+	tx := original.Begin()
+	require.NoError(t, tx.Error)
+	DB = tx
+	t.Cleanup(func() {
+		DB = original
+		require.NoError(t, tx.Rollback().Error)
+	})
+}
+
 func TestListFavorites(t *testing.T) {
 	var holes Holes
 	testAPIModel(t, "get", "/api/user/favorites", 200, &holes)
@@ -20,15 +33,9 @@ func TestListFavorites(t *testing.T) {
 }
 
 func TestAddFavorite(t *testing.T) {
+	isolateFavorites(t)
 	hole := Hole{DivisionID: 1}
 	require.NoError(t, DB.Create(&hole).Error)
-	t.Cleanup(func() {
-		require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
-			return DeleteUserFavorite(tx, 1, hole.ID, 0)
-		}))
-		require.NoError(t, DB.Unscoped().Delete(&hole).Error)
-	})
-
 	var groupBefore FavoriteGroup
 	require.NoError(t, DB.Where("user_id = ? AND favorite_group_id = ?", 1, 0).Take(&groupBefore).Error)
 	var holeBefore Hole
@@ -110,6 +117,7 @@ func TestAddFavoriteConcurrentDuplicate(t *testing.T) {
 }
 
 func TestModifyFavorites(t *testing.T) {
+	isolateFavorites(t)
 	data := Map{"hole_ids": []int{1, 2, 5, 6, 7}}
 	testAPI(t, "put", "/api/user/favorites", 201, data)
 	testAPI(t, "put", "/api/user/favorites", 201, data) // duplicated
@@ -119,6 +127,7 @@ func TestModifyFavorites(t *testing.T) {
 }
 
 func TestDeleteFavorite(t *testing.T) {
+	isolateFavorites(t)
 	data := Map{"hole_id": 1}
 	testAPI(t, "delete", "/api/user/favorites", 200, data)
 	var userFavorites []UserFavorite
