@@ -340,35 +340,7 @@ func (floor *Floor) Create(tx *gorm.DB, hole *Hole, c *fiber.Ctx) (err error) {
 		return
 	}
 
-	err = tx.Clauses(dbresolver.Write).Transaction(func(tx *gorm.DB) error {
-		// get anonymous name
-		floor.Anonyname, err = FindOrGenerateAnonyname(tx, floor.HoleID, floor.UserID)
-		if err != nil {
-			return err
-		}
-
-		// get and lock hole for updating reply
-		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&hole, floor.HoleID).Error
-		if err != nil {
-			return err
-		}
-
-		hole.Reply++
-		floor.Ranking = hole.Reply
-
-		// create floor, set floor_mention association in AfterCreate hook
-		err = tx.Omit(clause.Associations).Create(&floor).Error
-		if err != nil {
-			return err
-		}
-
-		// update hole reply, skip UpdatedAt if frozen
-		query := tx.Model(&hole).Omit(clause.Associations).Select("Reply")
-		if hole.Frozen {
-			query = query.Omit("UpdatedAt")
-		}
-		return query.Updates(&hole).Error
-	})
+	err = floor.insertReply(tx, hole)
 
 	if err != nil {
 		return err
@@ -408,6 +380,39 @@ func (floor *Floor) Create(tx *gorm.DB, hole *Hole, c *fiber.Ctx) (err error) {
 
 	// delete cache
 	return utils.DeleteCache(hole.CacheName())
+}
+
+func (floor *Floor) insertReply(tx *gorm.DB, hole *Hole) (err error) {
+	return tx.Clauses(dbresolver.Write).Transaction(func(tx *gorm.DB) error {
+		// Serialize first replies before reading the nickname mapping. Under
+		// REPEATABLE READ the first ordinary read establishes the snapshot.
+		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&hole, floor.HoleID).Error
+		if err != nil {
+			return err
+		}
+
+		// get anonymous name
+		floor.Anonyname, err = findOrGenerateAnonyname(tx, floor.HoleID, floor.UserID)
+		if err != nil {
+			return err
+		}
+
+		hole.Reply++
+		floor.Ranking = hole.Reply
+
+		// create floor, set floor_mention association in AfterCreate hook
+		err = tx.Omit(clause.Associations).Create(&floor).Error
+		if err != nil {
+			return err
+		}
+
+		// update hole reply, skip UpdatedAt if frozen
+		query := tx.Model(&hole).Omit(clause.Associations).Select("Reply")
+		if hole.Frozen {
+			query = query.Omit("UpdatedAt")
+		}
+		return query.Updates(&hole).Error
+	})
 }
 
 func (floor *Floor) Sensitive() bool {

@@ -497,35 +497,7 @@ func (hole *Hole) Create(tx *gorm.DB, user *User, tagNames []string, c *fiber.Ct
 		return err
 	}
 
-	err = tx.Clauses(dbresolver.Write).Transaction(func(tx *gorm.DB) error {
-		// Create hole
-		err = tx.Omit(clause.Associations).Create(&hole).Error
-		if err != nil {
-			return err
-		}
-		firstFloor.HoleID = hole.ID
-
-		// Create hole_tags association only
-		err = tx.Omit("Tags.*", "UpdatedAt").Select("Tags").Save(&hole).Error
-		if err != nil {
-			return err
-		}
-
-		// Update tag temperature
-		err = tx.Model(&hole.Tags).Update("temperature", gorm.Expr("temperature + 1")).Error
-		if err != nil {
-			return err
-		}
-
-		// New anonyname
-		firstFloor.Anonyname, err = NewAnonyname(tx, hole.ID, hole.UserID)
-		if err != nil {
-			return err
-		}
-
-		// Create floor, set floor_mention association in AfterCreate hook
-		return tx.Omit(clause.Associations).Create(&firstFloor).Error
-	})
+	err = hole.insertPost(tx)
 	// transaction commit here
 	if err != nil {
 		return err
@@ -556,6 +528,41 @@ func (hole *Hole) Create(tx *gorm.DB, user *User, tagNames []string, c *fiber.Ct
 
 	// store into cache
 	return utils.SetCache(hole.CacheName(), hole, HoleCacheExpire)
+}
+
+func (hole *Hole) insertPost(tx *gorm.DB) (err error) {
+	firstFloor := hole.Floors[0]
+	return tx.Clauses(dbresolver.Write).Transaction(func(tx *gorm.DB) error {
+		// Create hole
+		err = tx.Omit(clause.Associations).Create(&hole).Error
+		if err != nil {
+			return err
+		}
+		firstFloor.HoleID = hole.ID
+
+		// Take exclusive tag locks before the hole_tags foreign key checks.
+		// Otherwise concurrent posts sharing a tag can both hold a shared
+		// lock and deadlock when incrementing its temperature.
+		err = tx.Model(&hole.Tags).Update("temperature", gorm.Expr("temperature + 1")).Error
+		if err != nil {
+			return err
+		}
+
+		// Create hole_tags association only
+		err = tx.Omit("Tags.*", "UpdatedAt").Select("Tags").Save(&hole).Error
+		if err != nil {
+			return err
+		}
+
+		// New anonyname
+		firstFloor.Anonyname, err = NewAnonyname(tx, hole.ID, hole.UserID)
+		if err != nil {
+			return err
+		}
+
+		// Create floor, set floor_mention association in AfterCreate hook
+		return tx.Omit(clause.Associations).Create(&firstFloor).Error
+	})
 }
 
 func (hole *Hole) AfterCreate(_ *gorm.DB) (err error) {

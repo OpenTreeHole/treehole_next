@@ -4,7 +4,6 @@ import (
 	"errors"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"treehole_next/utils"
 )
@@ -24,7 +23,8 @@ func NewAnonyname(tx *gorm.DB, holeID, userID int) (string, error) {
 	}).Error
 }
 
-func FindOrGenerateAnonyname(tx *gorm.DB, holeID, userID int) (string, error) {
+// The caller holds the hole row lock until the mapping and reply commit.
+func findOrGenerateAnonyname(tx *gorm.DB, holeID, userID int) (string, error) {
 	var anonyname string
 	err := tx.
 		Model(&AnonynameMapping{}).
@@ -37,7 +37,6 @@ func FindOrGenerateAnonyname(tx *gorm.DB, holeID, userID int) (string, error) {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			var names []string
 			err = tx.
-				Clauses(clause.Locking{Strength: "UPDATE"}).
 				Model(&AnonynameMapping{}).
 				Select("anonyname").
 				Where("hole_id = ?", holeID).
