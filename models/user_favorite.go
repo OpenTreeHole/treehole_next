@@ -1,9 +1,10 @@
 package models
 
 import (
-	"github.com/opentreehole/go-common"
+	"errors"
 	"time"
 
+	"github.com/opentreehole/go-common"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"gorm.io/plugin/dbresolver"
@@ -30,18 +31,32 @@ func IsFavoriteGroupExist(tx *gorm.DB, userID int, favoriteGroupID int) bool {
 	return num > 0
 }
 
+// lockFavoriteGroup serializes all mutations in one favorite group. The caller
+// must run inside a transaction so the lock is held until the mutation commits.
+func lockFavoriteGroup(tx *gorm.DB, userID int, favoriteGroupID int) error {
+	var favoriteGroup FavoriteGroup
+	err := tx.Clauses(dbresolver.Write, clause.Locking{Strength: "UPDATE"}).
+		Where("user_id = ? AND favorite_group_id = ? AND deleted = false", userID, favoriteGroupID).
+		Take(&favoriteGroup).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return common.NotFound("收藏夹不存在")
+	}
+	return err
+}
+
 // ModifyUserFavorite only take effect in the same favorite_group
 func ModifyUserFavorite(tx *gorm.DB, userID int, holeIDs []int, favoriteGroupID int) error {
 	if len(holeIDs) == 0 {
 		return nil
 	}
-	if !IsFavoriteGroupExist(tx, userID, favoriteGroupID) {
-		return common.NotFound("收藏夹不存在")
-	}
-	if !IsHolesExist(tx, holeIDs) {
-		return common.Forbidden("帖子不存在")
-	}
 	return tx.Clauses(dbresolver.Write).Transaction(func(tx *gorm.DB) error {
+		if err := lockFavoriteGroup(tx, userID, favoriteGroupID); err != nil {
+			return err
+		}
+		if !IsHolesExist(tx, holeIDs) {
+			return common.Forbidden("帖子不存在")
+		}
+
 		var oldHoleIDs []int
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Model(&UserFavorite{}).Where("user_id = ? AND favorite_group_id = ?", userID, favoriteGroupID).
@@ -50,46 +65,46 @@ func ModifyUserFavorite(tx *gorm.DB, userID int, holeIDs []int, favoriteGroupID 
 			return err
 		}
 
-		// remove user_favorite that not in holeIDs
-		var removingHoleIDMapping = make(map[int]bool)
-		for _, holeID := range oldHoleIDs {
-			removingHoleIDMapping[holeID] = true
+		removed := make(map[int]bool, len(oldHoleIDs))
+		for _, id := range oldHoleIDs {
+			removed[id] = true
 		}
-		for _, holeID := range holeIDs {
-			if removingHoleIDMapping[holeID] {
-				delete(removingHoleIDMapping, holeID)
+		var added UserFavorites
+		var addedIDs []int
+		for _, id := range holeIDs {
+			if removed[id] {
+				delete(removed, id)
+				continue
 			}
+			addedIDs = append(addedIDs, id)
+			added = append(added, UserFavorite{UserID: userID, HoleID: id, FavoriteGroupID: favoriteGroupID})
 		}
-		removingHoleIDs := utils.Keys(removingHoleIDMapping)
-		if len(removingHoleIDs) > 0 {
-			deleteUserFavorite := make(UserFavorites, 0)
-			for _, holeID := range removingHoleIDs {
-				deleteUserFavorite = append(deleteUserFavorite, UserFavorite{UserID: userID, HoleID: holeID, FavoriteGroupID: favoriteGroupID})
-			}
-			err = tx.Delete(&deleteUserFavorite).Error
-			if err != nil {
+		removedIDs := utils.Keys(removed)
+		// Lock all affected counters in primary key order before changing any
+		// of them, including when two groups swap their sets of favorites.
+		if len(addedIDs)+len(removedIDs) > 0 {
+			var locked []int
+			if err := tx.Model(&Hole{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("id IN ?", append(addedIDs, removedIDs...)).Order("id").Pluck("id", &locked).Error; err != nil {
 				return err
 			}
 		}
-
-		// insert user_favorite that not in oldHoleIDs
-		var newHoleIDMapping = make(map[int]bool)
-		for _, holeID := range holeIDs {
-			newHoleIDMapping[holeID] = true
-		}
-		for _, holeID := range oldHoleIDs {
-			if newHoleIDMapping[holeID] {
-				delete(newHoleIDMapping, holeID)
+		if len(removedIDs) > 0 {
+			if err := tx.Where("user_id = ? AND favorite_group_id = ? AND hole_id IN ?", userID, favoriteGroupID, removedIDs).
+				Delete(&UserFavorite{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&Hole{}).Where("id IN ? AND favorite_count > 0", removedIDs).
+				UpdateColumn("favorite_count", gorm.Expr("favorite_count - 1")).Error; err != nil {
+				return err
 			}
 		}
-		newHoleIDs := utils.Keys(newHoleIDMapping)
-		if len(newHoleIDs) > 0 {
-			insertUserFavorite := make(UserFavorites, 0)
-			for _, holeID := range newHoleIDs {
-				insertUserFavorite = append(insertUserFavorite, UserFavorite{UserID: userID, HoleID: holeID, FavoriteGroupID: favoriteGroupID})
+		if len(added) > 0 {
+			if err := tx.Create(&added).Error; err != nil {
+				return err
 			}
-			err = tx.Create(&insertUserFavorite).Error
-			if err != nil {
+			if err := tx.Model(&Hole{}).Where("id IN ?", addedIDs).
+				UpdateColumn("favorite_count", gorm.Expr("favorite_count + 1")).Error; err != nil {
 				return err
 			}
 		}
@@ -98,21 +113,23 @@ func ModifyUserFavorite(tx *gorm.DB, userID int, holeIDs []int, favoriteGroupID 
 }
 
 func AddUserFavorite(tx *gorm.DB, userID int, holeID int, favoriteGroupID int) error {
-	if !IsFavoriteGroupExist(tx, userID, favoriteGroupID) {
-		return common.NotFound("收藏夹不存在")
+	// Serialize additions to the same favorite group so concurrent duplicate
+	// requests cannot both increment the denormalized counters.
+	if err := lockFavoriteGroup(tx, userID, favoriteGroupID); err != nil {
+		return err
 	}
-	if !IsHolesExist(tx, []int{holeID}) {
-		return common.NotFound("帖子不存在")
+	if err := lockCollectionHole(tx, holeID); err != nil {
+		return err
 	}
-	var err = tx.Clauses(clause.OnConflict{
-		DoUpdates: clause.Assignments(Map{"created_at": time.Now()}),
-	}).Create(&UserFavorite{
-		UserID:          userID,
-		HoleID:          holeID,
-		FavoriteGroupID: favoriteGroupID,
-	}).Error
+	fav := UserFavorite{UserID: userID, HoleID: holeID, FavoriteGroupID: favoriteGroupID, CreatedAt: time.Now()}
+	inserted, err := insertCollectionRow(tx, &fav)
 	if err != nil {
 		return err
+	}
+	if !inserted {
+		return tx.Model(&UserFavorite{}).
+			Where("user_id = ? AND favorite_group_id = ? AND hole_id = ?", userID, favoriteGroupID, holeID).
+			UpdateColumn("created_at", fav.CreatedAt).Error
 	}
 	err = tx.Clauses(dbresolver.Write).Model(&FavoriteGroup{}).
 		Where("user_id = ? AND favorite_group_id = ?", userID, favoriteGroupID).Update("count", gorm.Expr("count + 1")).Error
@@ -121,7 +138,6 @@ func AddUserFavorite(tx *gorm.DB, userID int, holeID int, favoriteGroupID int) e
 	}
 	return tx.Model(&Hole{}).Where("id = ?", holeID).
 		UpdateColumn("favorite_count", gorm.Expr("favorite_count + ?", 1)).Error
-
 }
 
 // UserGetFavoriteData get all favorite data of a user
@@ -147,45 +163,22 @@ func UserGetFavoriteDataByFavoriteGroup(tx *gorm.DB, userID int, favoriteGroupID
 // if user favorite hole only once, delete the hole
 // otherwise, delete the favorite in the specific favorite group
 func DeleteUserFavorite(tx *gorm.DB, userID int, holeID int, favoriteGroupID int) error {
-	if !IsFavoriteGroupExist(tx, userID, favoriteGroupID) {
-		return common.NotFound("收藏夹不存在")
-	}
-	if !IsHolesExist(tx, []int{holeID}) {
-		return common.NotFound("帖子不存在")
-	}
-
-	// 检查记录是否存在
-	var count int64
-	if err := tx.Model(&UserFavorite{}).
-		Where("user_id = ? AND hole_id = ? AND favorite_group_id = ?",
-			userID, holeID, favoriteGroupID).
-		Count(&count).Error; err != nil {
+	if err := lockFavoriteGroup(tx, userID, favoriteGroupID); err != nil {
 		return err
 	}
-
-	if count > 0 {
-		// 删除收藏记录
-		if err := tx.Where("user_id = ? AND hole_id = ? AND favorite_group_id = ?",
-			userID, holeID, favoriteGroupID).
-			Delete(&UserFavorite{}).Error; err != nil {
-			return err
-		}
-
-		// 更新收藏夹计数
-		if err := tx.Model(&FavoriteGroup{}).
-			Where("favorite_group_id = ? AND user_id = ?", favoriteGroupID, userID).
-			UpdateColumn("count", gorm.Expr("count - ?", 1)).Error; err != nil {
-			return err
-		}
-
-		// 更新帖子收藏计数
-		if err := tx.Model(&Hole{}).Where("id = ?", holeID).
-			UpdateColumn("favorite_count", gorm.Expr("favorite_count - ?", 1)).Error; err != nil {
-			return err
-		}
+	if err := lockCollectionHole(tx, holeID); err != nil {
+		return err
 	}
-
-	return nil
+	result := tx.Where("user_id = ? AND hole_id = ? AND favorite_group_id = ?", userID, holeID, favoriteGroupID).Delete(&UserFavorite{})
+	if result.Error != nil || result.RowsAffected == 0 {
+		return result.Error
+	}
+	if err := tx.Model(&FavoriteGroup{}).Where("favorite_group_id = ? AND user_id = ? AND count > 0", favoriteGroupID, userID).
+		UpdateColumn("count", gorm.Expr("count - 1")).Error; err != nil {
+		return err
+	}
+	return tx.Model(&Hole{}).Where("id = ? AND favorite_count > 0", holeID).
+		UpdateColumn("favorite_count", gorm.Expr("favorite_count - 1")).Error
 }
 
 // MoveUserFavorite move holes that are really in the fromFavoriteGroup
@@ -196,13 +189,23 @@ func MoveUserFavorite(tx *gorm.DB, userID int, holeIDs []int, fromFavoriteGroupI
 	if len(holeIDs) == 0 {
 		return nil
 	}
-	if !IsFavoriteGroupExist(tx, userID, fromFavoriteGroupID) || !IsFavoriteGroupExist(tx, userID, toFavoriteGroupID) {
-		return common.NotFound("收藏夹不存在")
-	}
-	if !IsHolesExist(tx, holeIDs) {
-		return common.Forbidden("帖子不存在")
-	}
 	return tx.Clauses(dbresolver.Write).Transaction(func(tx *gorm.DB) error {
+		// Always acquire both group locks in ID order so opposite-direction moves
+		// cannot deadlock each other.
+		firstGroupID, secondGroupID := fromFavoriteGroupID, toFavoriteGroupID
+		if firstGroupID > secondGroupID {
+			firstGroupID, secondGroupID = secondGroupID, firstGroupID
+		}
+		if err := lockFavoriteGroup(tx, userID, firstGroupID); err != nil {
+			return err
+		}
+		if err := lockFavoriteGroup(tx, userID, secondGroupID); err != nil {
+			return err
+		}
+		if !IsHolesExist(tx, holeIDs) {
+			return common.Forbidden("帖子不存在")
+		}
+
 		var oldHoleIDs []int
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Model(&UserFavorite{}).Where("user_id = ? AND favorite_group_id = ?", userID, fromFavoriteGroupID).
