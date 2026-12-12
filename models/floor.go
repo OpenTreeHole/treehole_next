@@ -397,13 +397,13 @@ func (floor *Floor) Create(tx *gorm.DB, hole *Hole, c *fiber.Ctx) (err error) {
 
 	if !hole.Hidden && !floor.Sensitive() {
 		// insert into Elasticsearch
-		go FloorIndex(FloorModel{
+		FloorIndexAsync(FloorModel{
 			ID:        floor.ID,
 			UpdatedAt: time.Now(),
 			Content:   floor.Content,
 		})
 	} else {
-		go FloorDelete(floor.ID)
+		FloorDeleteAsync(floor.ID)
 	}
 
 	// delete cache

@@ -1280,7 +1280,7 @@ func syncHole(id int, hidden bool) {
 		return
 	}
 	if hidden {
-		go BulkDelete(Models2IDSlice(floors))
+		BulkDeleteAsync(Models2IDSlice(floors))
 		return
 	}
 	var docs []FloorModel
@@ -1289,5 +1289,5 @@ func syncHole(id int, hidden bool) {
 			docs = append(docs, FloorModel{ID: f.ID, UpdatedAt: f.UpdatedAt, Content: f.Content})
 		}
 	}
-	go BulkInsert(docs)
+	BulkInsertAsync(docs)
 }

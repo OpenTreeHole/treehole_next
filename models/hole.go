@@ -542,7 +542,7 @@ func (hole *Hole) Create(tx *gorm.DB, user *User, tagNames []string, c *fiber.Ct
 
 	// index
 	if !firstFloor.Sensitive() {
-		go FloorIndex(FloorModel{
+		FloorIndexAsync(FloorModel{
 			ID:        firstFloor.ID,
 			UpdatedAt: time.Now(),
 			Content:   firstFloor.Content,

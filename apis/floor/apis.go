@@ -425,13 +425,13 @@ func ModifyFloor(c *fiber.Ctx) error {
 
 			// reindex floor
 			if !hole.Hidden && !floor.IsSensitive {
-				go FloorIndex(FloorModel{
+				FloorIndexAsync(FloorModel{
 					ID:        floor.ID,
 					UpdatedAt: time.Now(),
 					Content:   floor.Content,
 				})
 			} else {
-				go FloorDelete(floorID)
+				FloorDeleteAsync(floorID)
 				if floor.IsSensitive {
 					floor.SendSensitive(tx)
 				}
@@ -648,7 +648,7 @@ func DeleteFloor(c *fiber.Ctx) error {
 	}
 
 	searchsyntax.FloorChanged(floor.ID)
-	go FloorDelete(floor.ID)
+	FloorDeleteAsync(floor.ID)
 
 	// log
 	if user.ID == floor.UserID {
@@ -832,7 +832,7 @@ func RestoreFloor(c *fiber.Ctx) error {
 		return err
 	}
 	searchsyntax.FloorChanged(floor.ID)
-	go FloorIndex(FloorModel{
+	FloorIndexAsync(FloorModel{
 		ID:        floor.ID,
 		UpdatedAt: time.Now(),
 		Content:   floor.Content,
@@ -1119,13 +1119,13 @@ func ModifyFloorSensitive(c *fiber.Ctx) (err error) {
 	}
 
 	if floor.IsActualSensitive != nil && *floor.IsActualSensitive == false {
-		go FloorIndex(FloorModel{
+		FloorIndexAsync(FloorModel{
 			ID:        floor.ID,
 			UpdatedAt: floor.UpdatedAt,
 			Content:   floor.Content,
 		})
 	} else {
-		go FloorDelete(floor.ID)
+		FloorDeleteAsync(floor.ID)
 
 		MyLog("Floor", "Delete", floorID, user.ID, RoleAdmin, "reason: ", "sensitive")
 
