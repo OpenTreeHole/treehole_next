@@ -105,7 +105,7 @@ func SearchV2(c *fiber.Ctx) error {
 		if len(hits) == 0 {
 			break
 		}
-		byID, e := verifiedFloors(ctx, c, hits)
+		byID, e := verifiedFloors(ctx, c, hits, false)
 		if e != nil {
 			return e
 		}
@@ -138,7 +138,7 @@ func SearchV2(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"items": floors, "next_cursor": next})
 }
 
-func verifiedFloors(ctx context.Context, c *fiber.Ctx, hits []s.Hit) (map[int]*models.Floor, error) {
+func verifiedFloors(ctx context.Context, c *fiber.Ctx, hits []s.Hit, includeMentions bool) (map[int]*models.Floor, error) {
 	if len(hits) == 0 {
 		return nil, nil
 	}
@@ -147,14 +147,20 @@ func verifiedFloors(ctx context.Context, c *fiber.Ctx, hits []s.Hit) (map[int]*m
 		ids[i] = h.Doc.ID
 	}
 	db := models.DB.WithContext(ctx).Clauses(dbresolver.Write)
-	q, e := models.MakeFloorQuerySet(c, db)
+	uid, e := models.FilterUserID(c)
 	if e != nil {
 		return nil, e
 	}
-	var found models.Floors
-	// Search cards omit nested mentions. Only the primary DB can authorize a hit.
 	visible := models.DB.Model(&models.Hole{}).Select("id").Where("hidden = ?", false)
-	e = q.Preload("Mention", "1=0").Where("floor.deleted = ? AND floor.hole_id IN (?)", false, visible).Find(&found, ids).Error
+	if uid != 0 {
+		visible = models.VisiblePublicHoleIDs(models.DB, uid)
+	}
+	// Keep the legacy ordinary-search mention previews, subject to the same visibility rules.
+	if includeMentions {
+		db = db.Preload("Mention", "deleted = ? AND COALESCE(is_actual_sensitive,is_sensitive,0)=0 AND hole_id IN (?)", false, visible)
+	}
+	var found models.Floors
+	e = db.Where("floor.deleted = ? AND floor.hole_id IN (?)", false, visible).Find(&found, ids).Error
 	if e != nil {
 		return nil, fiber.NewError(503, "搜索暂不可用")
 	}
@@ -169,7 +175,6 @@ func verifiedFloors(ctx context.Context, c *fiber.Ctx, hits []s.Hit) (map[int]*m
 		if f == nil || f.Sensitive() || f.Content != d.Content || d.Main != (f.Ranking == 0) || f.CreatedAt.UnixMilli() != d.Created || f.UpdatedAt.UnixMilli() != d.Updated {
 			delete(byID, d.ID)
 		}
-
 	}
 	return byID, nil
 }
@@ -178,7 +183,7 @@ func exactEnabled() bool { return s.URL() != "" && os.Getenv("ES_V2_LEGACY_EXACT
 
 // Preserve legacy inclusive Unix-second filters and offset pagination. A filtered
 // hit consumes a slot, as in the original API, to avoid duplicates across pages.
-func legacyExact(c *fiber.Ctx, q SearchQuery) error {
+func legacySearch(c *fiber.Ctx, q SearchQuery) error {
 	if !config.DynamicConfig.OpenSearch.Load() {
 		return common.Forbidden()
 	}
@@ -188,10 +193,23 @@ func legacyExact(c *fiber.Ctx, q SearchQuery) error {
 	if q.Offset < 0 || q.Offset > 10000-q.Size {
 		return fiber.ErrBadRequest
 	}
-	r := s.Request{Search: q.Search, Mode: "exact", Size: q.Size}
-	plan, e := r.Plan()
-	if e != nil {
-		return fiber.ErrBadRequest
+	var plan s.Object
+	if q.Accurate {
+		r := s.Request{Search: q.Search, Mode: "exact", Size: q.Size}
+		var err error
+		plan, err = r.Plan()
+		if err != nil {
+			return fiber.ErrBadRequest
+		}
+		plan["sort"] = []s.Object{{"updated_at": "desc"}, {"id": "desc"}}
+	} else {
+		// The old index had only content with the IK search analyzer and boolean similarity.
+		plan = s.Object{
+			"query":            s.Object{"match": s.Object{"content": q.Search}},
+			"track_total_hits": false,
+			"sort":             []s.Object{{"_score": "desc"}, {"updated_at": "desc"}, {"id": "desc"}},
+			"highlight":        s.Object{"pre_tags": []string{models.HighlightBegin}, "post_tags": []string{models.HighlightEnd}, "fields": s.Object{"content": s.Object{"number_of_fragments": 0}}},
+		}
 	}
 	bounds := s.Object{}
 	if q.StartTime != nil {
@@ -205,7 +223,7 @@ func legacyExact(c *fiber.Ctx, q SearchQuery) error {
 	}
 	plan["from"] = q.Offset
 	plan["size"] = q.Size
-	plan["sort"] = []s.Object{{"updated_at": "desc"}, {"id": "desc"}}
+
 	select {
 	case searchSlots <- struct{}{}:
 		defer func() { <-searchSlots }()
@@ -214,11 +232,11 @@ func legacyExact(c *fiber.Ctx, q SearchQuery) error {
 	}
 	ctx, cancel := context.WithTimeout(c.UserContext(), 4*time.Second)
 	defer cancel()
-	hits, e := s.Fetch(ctx, plan, nil)
+	hits, e := s.Ranked(ctx, plan)
 	if e != nil {
 		return fiber.NewError(503, "搜索暂不可用")
 	}
-	byID, e := verifiedFloors(ctx, c, hits)
+	byID, e := verifiedFloors(ctx, c, hits, !q.Accurate)
 	if e != nil {
 		return e
 	}
@@ -230,6 +248,24 @@ func legacyExact(c *fiber.Ctx, q SearchQuery) error {
 	}
 	if len(floors) == 0 {
 		return c.JSON(models.HighlightedFloors{})
+	}
+	if !q.Accurate {
+		if err := floors.Preprocess(c); err != nil {
+			return err
+		}
+		result := make(models.HighlightedFloors, 0, len(floors))
+		for _, h := range hits {
+			f := byID[h.Doc.ID]
+			if f == nil {
+				continue
+			}
+			text := f.Content
+			if fragments := h.Highlight["content"]; len(fragments) > 0 && f.Content == h.Doc.Content {
+				text = fragments[0]
+			}
+			result = append(result, &models.HighlightedFloor{Floor: f, HighlightedContent: text})
+		}
+		return c.JSON(result)
 	}
 	result, e := models.PreprocessAndHighlight(c, floors, q.Search)
 	if e != nil {

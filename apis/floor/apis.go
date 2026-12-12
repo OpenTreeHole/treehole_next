@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 	"treehole_next/apis/message"
+	"treehole_next/internal/searchsyntax"
 	"treehole_next/utils/sensitive"
 
 	"github.com/opentreehole/go-common"
@@ -225,6 +226,7 @@ func CreateFloor(c *fiber.Ctx) error {
 		return err
 	}
 
+	searchsyntax.FloorChanged(floor.ID)
 	return c.Status(201).JSON(&floor)
 }
 
@@ -294,6 +296,7 @@ func CreateFloorOld(c *fiber.Ctx) error {
 		return err
 	}
 
+	searchsyntax.FloorChanged(floor.ID)
 	return c.Status(201).JSON(&CreateOldResponse{
 		Data:    floor,
 		Message: "发表成功",
@@ -511,6 +514,9 @@ func ModifyFloor(c *fiber.Ctx) error {
 		return err
 	}
 
+	if body.Content != nil {
+		searchsyntax.FloorChanged(floor.ID)
+	}
 	// SendModify only when operator or admin modify content or fold
 	if ((body.Content != nil && *body.Content != "") ||
 		body.Fold != nil || body.FoldFrontend != nil) &&
@@ -641,6 +647,7 @@ func DeleteFloor(c *fiber.Ctx) error {
 		return err
 	}
 
+	searchsyntax.FloorChanged(floor.ID)
 	go FloorDelete(floor.ID)
 
 	// log
@@ -821,8 +828,10 @@ func RestoreFloor(c *fiber.Ctx) error {
 	floor.IsSensitive = floorHistory.IsSensitive
 	floor.IsActualSensitive = floorHistory.IsActualSensitive
 	floor.SensitiveDetail = floorHistory.SensitiveDetail
-	DB.Save(&floor)
-
+	if err = DB.Save(&floor).Error; err != nil {
+		return err
+	}
+	searchsyntax.FloorChanged(floor.ID)
 	go FloorIndex(FloorModel{
 		ID:        floor.ID,
 		UpdatedAt: time.Now(),
@@ -1102,6 +1111,7 @@ func ModifyFloorSensitive(c *fiber.Ctx) (err error) {
 		return err
 	}
 
+	searchsyntax.FloorChanged(floor.ID)
 	// clear cache
 	err = DeleteCache(fmt.Sprintf("hole_%v", floor.HoleID))
 	if err != nil {

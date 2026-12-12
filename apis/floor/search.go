@@ -3,6 +3,7 @@ package floor
 import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/opentreehole/go-common"
+	"treehole_next/internal/searchsyntax"
 
 	. "treehole_next/config"
 	. "treehole_next/models"
@@ -40,8 +41,8 @@ func SearchFloors(c *fiber.Ctx) error {
 		return err
 	}
 
-	if query.Accurate && exactEnabled() {
-		return legacyExact(c, query)
+	if searchsyntax.Unified() || (query.Accurate && exactEnabled()) {
+		return legacySearch(c, query)
 	}
 
 	floors, err := Search(c, query.Search, query.Size, query.Offset, query.Accurate, query.StartTime, query.EndTime)
@@ -86,6 +87,9 @@ func SearchFloorsOld(c *fiber.Ctx, query *ListOldModel) error {
 		return common.Forbidden("茶楼流量激增，搜索功能暂缓开放")
 	}
 
+	if searchsyntax.Unified() {
+		return legacySearch(c, SearchQuery{Search: query.Search, Size: query.Size, Offset: query.Offset})
+	}
 	floors, err := Search(c, query.Search, query.Size, query.Offset, false, nil, nil)
 	if err != nil {
 		return err

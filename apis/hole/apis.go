@@ -15,6 +15,7 @@ import (
 	"time"
 	"treehole_next/apis/message"
 	"treehole_next/config"
+	"treehole_next/internal/searchsyntax"
 	"treehole_next/utils/sensitive"
 
 	"github.com/gofiber/fiber/v2"
@@ -511,6 +512,7 @@ func CreateHole(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
+	searchsyntax.HoleChanged(hole.ID)
 
 	return c.Status(201).JSON(&hole)
 }
@@ -580,6 +582,7 @@ func CreateHoleOld(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
+	searchsyntax.HoleChanged(hole.ID)
 
 	err = hole.Preprocess(c)
 	if err != nil {
@@ -630,6 +633,7 @@ func ModifyHole(c *fiber.Ctx) error {
 	// load hole
 	var hole Hole
 
+	visibilityChanged := false
 	changed := false
 
 	err = DB.Clauses(dbresolver.Write).Transaction(func(tx *gorm.DB) error {
@@ -660,60 +664,22 @@ func ModifyHole(c *fiber.Ctx) error {
 			MyLog("Hole", "Modify", holeID, user.ID, RoleAdmin, "DivisionID to: ", strconv.Itoa(hole.DivisionID))
 		}
 
-		// modify hidden
+		// Read all affected floors only after the visibility change commits.
+		hidden := hole.Hidden
 		if body.Hidden != nil {
-			if *body.Hidden && !hole.Hidden {
-				hole.Hidden = true
-				changed = true
-
-				// delete floors from Elasticsearch
-				var floors Floors
-				_ = DB.Where("hole_id = ?", hole.ID).Find(&floors)
-				go BulkDelete(Models2IDSlice(floors))
-
-				// log
-				MyLog("Hole", "Modify", holeID, user.ID, RoleAdmin, "Hidden: ")
-			} else if !*body.Hidden && hole.Hidden {
-				hole.Hidden = false
-				changed = true
-
-				// reindex into Elasticsearch
-				var floors Floors
-				_ = DB.Where("hole_id = ?", hole.ID).Find(&floors)
-				var floorModels []FloorModel
-				for _, floor := range floors {
-					floorModels = append(floorModels, FloorModel{
-						ID:        floor.ID,
-						UpdatedAt: floor.UpdatedAt,
-						Content:   floor.Content,
-					})
-				}
-				go BulkInsert(floorModels)
-
-				// log
-				MyLog("Hole", "Modify", holeID, user.ID, RoleAdmin, "Unhidden: ")
+			hidden = *body.Hidden
+		} else if body.Unhidden != nil && *body.Unhidden {
+			hidden = false
+		}
+		if hidden != hole.Hidden {
+			hole.Hidden = hidden
+			changed = true
+			visibilityChanged = true
+			action := "Unhidden: "
+			if hole.Hidden {
+				action = "Hidden: "
 			}
-		} else {
-			if body.Unhidden != nil && *body.Unhidden && hole.Hidden {
-				hole.Hidden = false
-				changed = true
-
-				// reindex into Elasticsearch
-				var floors Floors
-				_ = DB.Where("hole_id = ?", hole.ID).Find(&floors)
-				var floorModels []FloorModel
-				for _, floor := range floors {
-					floorModels = append(floorModels, FloorModel{
-						ID:        floor.ID,
-						UpdatedAt: floor.UpdatedAt,
-						Content:   floor.Content,
-					})
-				}
-				go BulkInsert(floorModels)
-
-				// log
-				MyLog("Hole", "Modify", holeID, user.ID, RoleAdmin, "Unhidden: ")
-			}
+			MyLog("Hole", "Modify", holeID, user.ID, RoleAdmin, action)
 		}
 
 		// modify tags
@@ -811,6 +777,9 @@ func ModifyHole(c *fiber.Ctx) error {
 		return err
 	}
 
+	if visibilityChanged {
+		syncHole(hole.ID, hole.Hidden)
+	}
 	// update cache
 	if changed {
 		err = UpdateHoleCache(Holes{&hole})
@@ -858,6 +827,7 @@ func HideHole(c *fiber.Ctx) error {
 	}
 
 	// log
+	syncHole(holeID, true)
 	MyLog("Hole", "Hide", holeID, user.ID, RoleAdmin)
 	CreateAdminLog(DB, AdminLogTypeHideHole, user.ID, struct {
 		HoleID int  `json:"hole_id"`
@@ -880,10 +850,6 @@ func HideHole(c *fiber.Ctx) error {
 		return err
 	}
 
-	// delete floors from Elasticsearch
-	var floors Floors
-	_ = DB.Where("hole_id = ?", hole.ID).Find(&floors)
-	go BulkDelete(Models2IDSlice(floors))
 	err = message.DeleteMessageByRelatedHoleID(DB, hole.ID)
 	if err != nil {
 		return err
@@ -959,20 +925,13 @@ func DeleteHole(c *fiber.Ctx) error {
 		return gorm.ErrRecordNotFound
 	}
 
+	syncHole(holeID, true)
 	MyLog("Hole", "Delete", holeID, user.ID, userType)
 
 	err = utils.DeleteCache(hole.CacheName())
 	if err != nil {
 		log.Err(err).Msg("DeleteHole: delete cache")
 	}
-
-	// delete floors from Elasticsearch
-	var floors Floors
-	err = DB.Where("hole_id = ?", hole.ID).Find(&floors).Error
-	if err != nil {
-		return err
-	}
-	go BulkDelete(Models2IDSlice(floors))
 
 	err = DeleteCache("divisions")
 	if err != nil {
@@ -1305,4 +1264,30 @@ func GetFeedback(c *fiber.Ctx) error {
 		return err
 	}
 	return c.Status(200).JSON(fiber.Map{})
+}
+
+func syncHole(id int, hidden bool) {
+	if searchsyntax.Unified() {
+		searchsyntax.HoleChanged(id)
+		return
+	}
+	if ES == nil {
+		return
+	}
+	var floors Floors
+	if err := DB.Clauses(dbresolver.Write).Where("hole_id = ?", id).Find(&floors).Error; err != nil {
+		log.Error().Err(err).Msg("load floors for search")
+		return
+	}
+	if hidden {
+		go BulkDelete(Models2IDSlice(floors))
+		return
+	}
+	var docs []FloorModel
+	for _, f := range floors {
+		if !f.Deleted && !f.Sensitive() {
+			docs = append(docs, FloorModel{ID: f.ID, UpdatedAt: f.UpdatedAt, Content: f.Content})
+		}
+	}
+	go BulkInsert(docs)
 }

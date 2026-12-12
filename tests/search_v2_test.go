@@ -39,12 +39,30 @@ func TestSearchV2(t *testing.T) {
 		hits = append(hits, s.Hit{Doc: d, Sort: []int64{d.Created, int64(f.ID)}})
 		ids = append(ids, f.ID)
 	}
+	// The ordinary endpoint keeps visible mentions only.
+	for _, i := range []int{0, 1, 2, 3, 6} {
+		require.NoError(t, DB.Exec("INSERT INTO floor_mention (floor_id,mention_id) VALUES (?,?)", ids[5], ids[i]).Error)
+	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var query struct {
-			After []int64 `json:"search_after"`
-			Size  int
+			After     []int64 `json:"search_after"`
+			Size      int
+			Highlight map[string]any
+			Sort      []map[string]string
+			From      int
 		}
 		json.NewDecoder(r.Body).Decode(&query)
+		if query.Highlight != nil {
+			if len(query.Sort) != 3 || query.Sort[0]["_score"] != "desc" || query.Sort[1]["updated_at"] != "desc" || query.Sort[2]["id"] != "desc" || query.From != 2 {
+				t.Error("legacy ranking or offset changed")
+			}
+			ranked := []Map{}
+			for _, h := range hits {
+				ranked = append(ranked, Map{"_source": h.Doc, "sort": []any{1.25, h.Doc.Updated, h.Doc.ID}, "highlight": Map{"content": []string{"北区<em>食堂</em>"}}})
+			}
+			json.NewEncoder(w).Encode(Map{"hits": Map{"hits": ranked}})
+			return
+		}
 		start := 0
 		if len(query.After) == 2 {
 			start = int(query.After[1]) - ids[0] + 1
@@ -69,6 +87,14 @@ func TestSearchV2(t *testing.T) {
 		legacy := testAPIArray(t, method, "/api/floors/search?accurate=true&search=食堂&size=10", 200)
 		require.Len(t, legacy, 2)
 		require.Equal(t, "北区<em>食堂</em>", legacy[0]["highlighted_content"])
+	}
+	t.Setenv("ES_UNIFIED", "true")
+	for _, route := range []string{"/api/floors/search?search=食堂&offset=2", "/api/floors?s=食堂&start_floor=2&length=10"} {
+		ranked := testAPIArray(t, "get", route, 200)
+		require.Len(t, ranked, 2)
+		require.Equal(t, float64(ids[5]), ranked[0]["id"])
+		require.Equal(t, "北区<em>食堂</em>", ranked[0]["highlighted_content"])
+		require.Len(t, ranked[0]["mention"], 1)
 	}
 	body["cursor"] = "broken"
 	testCommon(t, "post", path, 400, body)

@@ -187,6 +187,9 @@ func run(db *sql.DB, once bool) error {
 	}
 	for {
 		if p.Loaded {
+			if e = events(db); e != nil {
+				return e
+			}
 			if e = recent(db, &p); e != nil {
 				return e
 			}
@@ -228,6 +231,9 @@ func run(db *sql.DB, once bool) error {
 			}
 			if p.Loaded && !once {
 				time.Sleep(time.Second)
+				if e = events(db); e != nil {
+					return e
+				}
 				if time.Since(last) > 4*time.Second {
 					if e = recent(db, &p); e != nil {
 						return e

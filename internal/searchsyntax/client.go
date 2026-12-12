@@ -46,15 +46,36 @@ func Call(ctx context.Context, method, path string, data []byte, out any) error 
 	return json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(out)
 }
 
+func Unified() bool { return os.Getenv("ES_UNIFIED") == "true" }
+
 type Hit struct {
-	Doc  Document `json:"_source"`
-	Sort []int64  `json:"sort"`
+	Highlight map[string][]string `json:"highlight,omitempty"`
+	Doc       Document            `json:"_source"`
+	Sort      []int64             `json:"sort"`
 }
 
-func Fetch(ctx context.Context, plan Object, after []int64) ([]Hit, error) {
-	if len(after) > 0 {
-		plan["search_after"] = after
+// Offset clients do not consume sort keys. In particular _score can be fractional.
+type rankedHit struct {
+	Doc       Document            `json:"_source"`
+	Highlight map[string][]string `json:"highlight"`
+}
+
+func Ranked(ctx context.Context, plan Object) ([]Hit, error) {
+	raw, e := fetch[rankedHit](ctx, plan)
+	if e != nil {
+		return nil, e
 	}
+	hits := make([]Hit, len(raw))
+	for i, h := range raw {
+		if h.Doc.ID <= 0 {
+			return nil, errors.New("invalid hit")
+		}
+		hits[i] = Hit{Doc: h.Doc, Highlight: h.Highlight}
+	}
+	return hits, nil
+}
+
+func fetch[T any](ctx context.Context, plan Object) ([]T, error) {
 	plan["timeout"] = "2s"
 	data, err := json.Marshal(plan)
 	if err != nil {
@@ -63,7 +84,7 @@ func Fetch(ctx context.Context, plan Object, after []int64) ([]Hit, error) {
 	var page struct {
 		Timeout bool `json:"timed_out"`
 		Hits    struct {
-			Hits []Hit `json:"hits"`
+			Hits []T `json:"hits"`
 		} `json:"hits"`
 	}
 	if err = Call(ctx, "POST", "/_search?allow_partial_search_results=false", data, &page); err != nil {
@@ -72,14 +93,21 @@ func Fetch(ctx context.Context, plan Object, after []int64) ([]Hit, error) {
 	if page.Timeout || page.Hits.Hits == nil {
 		return nil, errors.New("incomplete search")
 	}
-	for _, h := range page.Hits.Hits {
-		stamp := h.Doc.Created
-		if _, offsetPage := plan["from"]; offsetPage {
-			stamp = h.Doc.Updated
-		}
-		if len(h.Sort) != 2 || h.Sort[0] != stamp || h.Sort[1] != int64(h.Doc.ID) || h.Doc.ID < 1 {
+	return page.Hits.Hits, nil
+}
+
+func Fetch(ctx context.Context, plan Object, after []int64) ([]Hit, error) {
+	if len(after) > 0 {
+		plan["search_after"] = after
+	}
+	hits, err := fetch[Hit](ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range hits {
+		if len(h.Sort) != 2 || h.Sort[0] != h.Doc.Created || h.Sort[1] != int64(h.Doc.ID) || h.Doc.ID < 1 {
 			return nil, errors.New("invalid hit")
 		}
 	}
-	return page.Hits.Hits, nil
+	return hits, nil
 }

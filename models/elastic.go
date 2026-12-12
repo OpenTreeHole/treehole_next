@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"strconv"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"treehole_next/config"
+	"treehole_next/internal/searchsyntax"
 	"treehole_next/utils"
 
 	"github.com/elastic/go-elasticsearch/v8"
@@ -31,6 +33,13 @@ var ES *elasticsearch.TypedClient
 const IndexName = "floors"
 
 func Init() {
+	// The unified index is maintained exclusively by floor-sync.
+	if searchsyntax.Unified() {
+		if searchsyntax.URL() == "" || os.Getenv("SEARCH_QUEUE_DIR") == "" {
+			log.Fatal().Msg("unified search requires ES_V2_URL and SEARCH_QUEUE_DIR")
+		}
+		return
+	}
 	if config.Config.Mode == "test" || config.Config.Mode == "bench" || config.Config.ElasticsearchUrl == "" {
 		return
 	}
