@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	. "treehole_next/models"
-	_ "treehole_next/tests"
 )
 
 func BenchmarkListHoles(b *testing.B) {
@@ -28,7 +27,7 @@ func BenchmarkCreateHoles(b *testing.B) {
 		route := "/api/divisions/" + strconv.Itoa(rand.Intn(DIVISION_MAX)+1) + "/holes/"
 		data := Map{
 			"content": fmt.Sprintf("%v", rand.Uint64()),
-			"tag": []Map{
+			"tags": []Map{
 				{"name": "123"},
 				{"name": "456"},
 			},
