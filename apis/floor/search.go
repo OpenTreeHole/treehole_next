@@ -40,6 +40,10 @@ func SearchFloors(c *fiber.Ctx) error {
 		return err
 	}
 
+	if query.Accurate && exactEnabled() {
+		return legacyExact(c, query)
+	}
+
 	floors, err := Search(c, query.Search, query.Size, query.Offset, query.Accurate, query.StartTime, query.EndTime)
 	if err != nil {
 		return err

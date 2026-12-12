@@ -7,6 +7,7 @@ import (
 )
 
 func RegisterRoutes(app fiber.Router) {
+	app.Post("/v2/floors/search", SearchV2)
 	app.Post("/floors/search", SearchFloors)
 	app.Get("/floors/search", SearchFloors)
 
