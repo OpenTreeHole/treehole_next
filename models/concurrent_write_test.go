@@ -18,7 +18,8 @@ import (
 
 // Opt-in only. Use a disposable MySQL 8 container published on a random
 // loopback port. Each run creates its own database and uses only synthetic rows.
-func TestMySQLConcurrentWrites(t *testing.T) {
+func newWriteTestDB(t *testing.T, workers int, foundRows bool) *gorm.DB {
+	t.Helper()
 	port := os.Getenv("DANXI_TEST_MYSQL_PORT")
 	if port == "" {
 		t.Skip("set DANXI_TEST_MYSQL_PORT for local MySQL integration test")
@@ -32,13 +33,17 @@ func TestMySQLConcurrentWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close()
+	t.Cleanup(func() { admin.Close() })
 	name := fmt.Sprintf("danxi_write_test_%d", time.Now().UnixNano())
 	if _, err = admin.Exec("CREATE DATABASE " + name + " CHARACTER SET utf8mb4"); err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Exec("DROP DATABASE " + name)
-	db, err := gorm.Open(mysql.Open(dsn+name+"?parseTime=true"), &gorm.Config{
+	t.Cleanup(func() {
+		if _, err := admin.Exec("DROP DATABASE " + name); err != nil {
+			t.Error(err)
+		}
+	})
+	db, err := gorm.Open(mysql.Open(dsn+name+"?parseTime=true&clientFoundRows="+strconv.FormatBool(foundRows)), &gorm.Config{
 		NamingStrategy: schema.NamingStrategy{SingularTable: true},
 		Logger:         logger.Default.LogMode(logger.Silent),
 	})
@@ -49,8 +54,7 @@ func TestMySQLConcurrentWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
-	const workers = 12
+	t.Cleanup(func() { pool.Close() })
 	pool.SetMaxOpenConns(workers + 2)
 	pool.SetMaxIdleConns(workers)
 	must := func(err error) {
@@ -64,10 +68,45 @@ func TestMySQLConcurrentWrites(t *testing.T) {
 	must(db.SetupJoinTable(&User{}, "UserLikedFloors", &FloorLike{}))
 	must(db.SetupJoinTable(&Message{}, "Users", &MessageUser{}))
 	must(db.SetupJoinTable(&User{}, "UserSubscription", &UserSubscription{}))
-	must(db.AutoMigrate(&Division{}, &Tag{}, &User{}, &Floor{}, &Hole{}))
+	must(db.AutoMigrate(&Division{}, &Tag{}, &User{}, &Floor{}, &Hole{}, &FavoriteGroup{}, &UserFavorite{}))
 	must(db.Create(&Division{ID: 1, Name: "test"}).Error)
 	for i := 1; i <= workers+1; i++ {
 		must(db.Create(&User{ID: i}).Error)
+	}
+	return db
+}
+
+func parallelWrites(t *testing.T, workers int, label string, fn func(int) error) {
+	t.Helper()
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	failures := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			if e := fn(i); e != nil {
+				failures <- e
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(failures)
+	if len(failures) > 0 {
+		t.Errorf("%s: %d failures, first: %v", label, len(failures), <-failures)
+	}
+}
+
+func TestMySQLConcurrentWrites(t *testing.T) {
+	const workers = 12
+	db := newWriteTestDB(t, workers, false)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	tags := Tags{{Name: "alpha"}, {Name: "beta"}}
 	must(db.Create(&tags).Error)
@@ -78,32 +117,11 @@ func TestMySQLConcurrentWrites(t *testing.T) {
 			Floors: Floors{{UserID: uid, Content: "post"}},
 		}
 	}
-	parallel := func(label string, fn func(int) error) {
-		var wg sync.WaitGroup
-		start := make(chan struct{})
-		failures := make(chan error, workers)
-		for i := 0; i < workers; i++ {
-			wg.Add(1)
-			go func(i int) {
-				defer wg.Done()
-				<-start
-				if e := fn(i); e != nil {
-					failures <- e
-				}
-			}(i)
-		}
-		close(start)
-		wg.Wait()
-		close(failures)
-		if len(failures) > 0 {
-			t.Errorf("%s: %d failures, first: %v", label, len(failures), <-failures)
-		}
-	}
 	const rounds = 8
 	for r := 0; r < rounds; r++ {
 		h := post(1)
 		must(h.insertPost(db))
-		parallel("replies", func(i int) error {
+		parallelWrites(t, workers, "replies", func(i int) error {
 			uid := 2
 			if r%2 != 0 {
 				uid += i
@@ -124,7 +142,7 @@ func TestMySQLConcurrentWrites(t *testing.T) {
 		if rows.N != workers+1 || rows.MaxRank != workers || rows.DistinctRanks != workers+1 || rows.Names != want || saved.Reply != workers {
 			t.Errorf("reply count=%d, rows=%+v", saved.Reply, rows)
 		}
-		parallel("posts", func(i int) error {
+		parallelWrites(t, workers, "posts", func(i int) error {
 			p := post(i + 1)
 			if i%2 != 0 {
 				p.Tags[0], p.Tags[1] = p.Tags[1], p.Tags[0]

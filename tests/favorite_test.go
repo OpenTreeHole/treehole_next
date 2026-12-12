@@ -139,3 +139,43 @@ func TestDeleteFavorite(t *testing.T) {
 	DB.Where("user_id = ?", 1).Find(&userFavorites)
 	assert.EqualValues(t, favouriteLen, len(userFavorites))
 }
+
+func TestFavoriteReplacementCounters(t *testing.T) {
+	isolateFavorites(t)
+	h1, h2 := Hole{DivisionID: 1}, Hole{DivisionID: 1}
+	require.NoError(t, DB.Create(&h1).Error)
+	require.NoError(t, DB.Create(&h2).Error)
+	for _, id := range []int{h1.ID, h1.ID, h2.ID, h2.ID} {
+		testAPI(t, "put", "/api/user/favorites", 201, Map{"hole_ids": []int{id}})
+		for _, holeID := range []int{h1.ID, h2.ID} {
+			var got Hole
+			require.NoError(t, DB.First(&got, holeID).Error)
+			expected := 0
+			if id == holeID {
+				expected = 1
+			}
+			require.Equal(t, expected, got.FavoriteCount)
+		}
+	}
+}
+
+func TestDuplicateSubscription(t *testing.T) {
+	isolateFavorites(t)
+	hole := Hole{DivisionID: 1}
+	require.NoError(t, DB.Create(&hole).Error)
+	data := Map{"hole_id": hole.ID}
+	testAPI(t, "post", "/api/users/subscriptions", 201, data)
+	old := time.Unix(1, 0)
+	require.NoError(t, DB.Model(&UserSubscription{}).Where("hole_id = ?", hole.ID).UpdateColumn("created_at", old).Error)
+	testAPI(t, "post", "/api/users/subscriptions", 201, data)
+	var sub UserSubscription
+	require.NoError(t, DB.Where("hole_id = ?", hole.ID).Take(&sub).Error)
+	require.True(t, sub.CreatedAt.After(old))
+	var got Hole
+	require.NoError(t, DB.First(&got, hole.ID).Error)
+	require.Equal(t, 1, got.SubscriptionCount)
+	testAPI(t, "delete", "/api/users/subscriptions", 200, data)
+	testAPI(t, "delete", "/api/users/subscription", 200, data)
+	require.NoError(t, DB.First(&got, hole.ID).Error)
+	require.Zero(t, got.SubscriptionCount)
+}
