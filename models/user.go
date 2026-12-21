@@ -22,7 +22,7 @@ type User struct {
 
 	Config UserConfig `json:"config" gorm:"serializer:json;not null;default:\"{}\""`
 
-	BanDivision map[int]*time.Time `json:"-" gorm:"serializer:json;not null;default:\"{}\""`
+	BanDivision map[int]*time.Time `json:"-" gorm:"serializer:json;size:2048;not null;default:\"{}\""`
 
 	OffenceCount int `json:"-" gorm:"not null;default:0"`
 

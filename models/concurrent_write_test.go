@@ -18,7 +18,8 @@ import (
 
 // Opt-in only. Use a disposable MySQL 8 container published on a random
 // loopback port. Each run creates its own database and uses only synthetic rows.
-func TestMySQLConcurrentWrites(t *testing.T) {
+func newMySQLTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
 	port := os.Getenv("DANXI_TEST_MYSQL_PORT")
 	if port == "" {
 		t.Skip("set DANXI_TEST_MYSQL_PORT for local MySQL integration test")
@@ -32,12 +33,12 @@ func TestMySQLConcurrentWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close()
+	t.Cleanup(func() { admin.Close() })
 	name := fmt.Sprintf("danxi_write_test_%d", time.Now().UnixNano())
 	if _, err = admin.Exec("CREATE DATABASE " + name + " CHARACTER SET utf8mb4"); err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Exec("DROP DATABASE " + name)
+	t.Cleanup(func() { admin.Exec("DROP DATABASE " + name) })
 	db, err := gorm.Open(mysql.Open(dsn+name+"?parseTime=true"), &gorm.Config{
 		NamingStrategy: schema.NamingStrategy{SingularTable: true},
 		Logger:         logger.Default.LogMode(logger.Silent),
@@ -49,10 +50,7 @@ func TestMySQLConcurrentWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
-	const workers = 12
-	pool.SetMaxOpenConns(workers + 2)
-	pool.SetMaxIdleConns(workers)
+	t.Cleanup(func() { pool.Close() })
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -65,6 +63,24 @@ func TestMySQLConcurrentWrites(t *testing.T) {
 	must(db.SetupJoinTable(&Message{}, "Users", &MessageUser{}))
 	must(db.SetupJoinTable(&User{}, "UserSubscription", &UserSubscription{}))
 	must(db.AutoMigrate(&Division{}, &Tag{}, &User{}, &Floor{}, &Hole{}))
+	return db
+}
+
+func TestMySQLConcurrentWrites(t *testing.T) {
+	db := newMySQLTestDB(t)
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const workers = 12
+	pool.SetMaxOpenConns(workers + 2)
+	pool.SetMaxIdleConns(workers)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	must(db.Create(&Division{ID: 1, Name: "test"}).Error)
 	for i := 1; i <= workers+1; i++ {
 		must(db.Create(&User{ID: i}).Error)
